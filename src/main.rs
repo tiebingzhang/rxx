@@ -3,6 +3,7 @@ use clap::{Parser, Subcommand};
 use std::net::Ipv6Addr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 mod cert;
 mod config;
@@ -57,6 +58,14 @@ enum Commands {
         /// Path to custom private key file
         #[arg(long)]
         key: Option<PathBuf>,
+
+        /// Local UDP port to bind (client side of hole punch)
+        #[arg(long, default_value_t = udp::CLIENT_PORT)]
+        client_port: u16,
+
+        /// Remote UDP port to target (server side of hole punch)
+        #[arg(long, default_value_t = udp::SERVER_PORT)]
+        server_port: u16,
     },
     /// Receive a file from a remote peer
     Receive {
@@ -78,6 +87,14 @@ enum Commands {
         /// Path to custom private key file
         #[arg(long)]
         key: Option<PathBuf>,
+
+        /// Local UDP port to bind (server side of hole punch)
+        #[arg(long, default_value_t = udp::SERVER_PORT)]
+        server_port: u16,
+
+        /// Remote UDP port to target (client side of hole punch)
+        #[arg(long, default_value_t = udp::CLIENT_PORT)]
+        client_port: u16,
     },
     /// Run the registration server
     Server {
@@ -98,6 +115,48 @@ enum Commands {
         #[arg(long, default_value = "http://rxx.advistatech.com:3457")]
         server: String,
     },
+    /// Open a local TCP port and tunnel it to a remote peer over QUIC (initiator side)
+    Tunnel {
+        /// Destination peer (IPv6 address or user ID)
+        destination: String,
+
+        /// Local TCP port to listen on (connect SSH to this port)
+        #[arg(long, default_value = "2222")]
+        local_port: u16,
+
+        /// Local UDP port to bind (client side of hole punch)
+        #[arg(long, default_value_t = udp::CLIENT_PORT)]
+        client_port: u16,
+
+        /// Remote UDP port to target (server side of hole punch)
+        #[arg(long, default_value_t = udp::SERVER_PORT)]
+        server_port: u16,
+    },
+    /// Accept tunnel connections from a remote peer and forward to a local TCP target (acceptor side)
+    TunnelAccept {
+        /// Source peer (IPv6 address or user ID)
+        source: String,
+
+        /// Local TCP address to forward streams to
+        #[arg(long, default_value = "127.0.0.1:22")]
+        target: String,
+
+        /// Path to custom certificate file
+        #[arg(long)]
+        cert: Option<std::path::PathBuf>,
+
+        /// Path to custom private key file
+        #[arg(long)]
+        key: Option<std::path::PathBuf>,
+
+        /// Local UDP port to bind (server side of hole punch)
+        #[arg(long, default_value_t = udp::SERVER_PORT)]
+        server_port: u16,
+
+        /// Remote UDP port to target (client side of hole punch)
+        #[arg(long, default_value_t = udp::CLIENT_PORT)]
+        client_port: u16,
+    },
     /// Show available IPv6 addresses
     Ip,
 }
@@ -114,6 +173,8 @@ async fn main() -> Result<()> {
             destination,
             cert,
             key,
+            client_port,
+            server_port,
         } => {
             println!(
                 "Send mode: file={:?}, destination={}, cert={:?}, key={:?}",
@@ -137,14 +198,14 @@ async fn main() -> Result<()> {
             };
 
             // Perform UDP hole punching
-            let peer_addr = udp::punch_hole(resolver, false).await?;
+            let peer_addr = udp::punch_hole(resolver, false, client_port, server_port).await?;
 
             // Create QUIC client config
             let client_config = quic::create_client_config()?;
 
             // Connect to QUIC server using the same port and address as UDP hole punching
             let local_ipv6 = net::get_local_ipv6()?;
-            let bind_addr = format!("[{}]:{}", local_ipv6, udp::CLIENT_PORT).parse()?;
+            let bind_addr = format!("[{}]:{}", local_ipv6, client_port).parse()?;
             let connection = quic::connect_client(client_config, bind_addr, peer_addr).await?;
 
             println!(
@@ -169,6 +230,8 @@ async fn main() -> Result<()> {
             user_folder,
             cert,
             key,
+            client_port,
+            server_port,
         } => {
             println!(
                 "Receive mode: source={}, output={:?}, user_folder={}, cert={:?}, key={:?}",
@@ -199,7 +262,7 @@ async fn main() -> Result<()> {
                 };
 
                 // Perform UDP hole punching
-                let peer_addr = match udp::punch_hole(resolver, true).await {
+                let peer_addr = match udp::punch_hole(resolver, true, client_port, server_port).await {
                     Ok(addr) => addr,
                     Err(e) => {
                         eprintln!("Error during UDP hole punching: {}", e);
@@ -243,7 +306,7 @@ async fn main() -> Result<()> {
                         continue;
                     }
                 };
-                let bind_addr = format!("[{}]:{}", local_ipv6, udp::SERVER_PORT).parse()?;
+                let bind_addr = format!("[{}]:{}", local_ipv6, server_port).parse()?;
                 let endpoint = match quic::start_server(server_config, bind_addr).await {
                     Ok(ep) => ep,
                     Err(e) => {
@@ -339,6 +402,81 @@ async fn main() -> Result<()> {
             } else {
                 anyhow::bail!("Registration failed: {}", response.status());
             }
+        }
+        Commands::Tunnel {
+            destination,
+            local_port,
+            client_port,
+            server_port,
+        } => {
+            let config = match config::Config::load() {
+                Ok(cfg) => cfg,
+                Err(_) => {
+                    anyhow::bail!("Config file not found. Please run: rxx register <id>");
+                }
+            };
+
+            let dest = destination.clone();
+            let cfg = config.clone();
+            let resolver = move || {
+                let d = dest.clone();
+                let c = cfg.clone();
+                Box::pin(async move { net::resolve_peer(&d, &c).await })
+                    as std::pin::Pin<Box<dyn std::future::Future<Output = Result<Ipv6Addr>> + Send>>
+            };
+
+            println!("Tunnel mode: punching hole to {}...", destination);
+            let peer_addr = udp::punch_hole(resolver, false, client_port, server_port).await?;
+
+            let client_config = quic::create_client_config()?;
+            let local_ipv6 = net::get_local_ipv6()?;
+            let bind_addr = format!("[{}]:{}", local_ipv6, client_port).parse()?;
+            let connection = quic::connect_client(client_config, bind_addr, peer_addr).await?;
+
+            println!("QUIC connection established to {}", connection.remote_address());
+
+            quic::tunnel_forward(Arc::new(connection), local_port).await?;
+        }
+        Commands::TunnelAccept {
+            source,
+            target,
+            cert,
+            key,
+            client_port,
+            server_port,
+        } => {
+            let config = match config::Config::load() {
+                Ok(cfg) => cfg,
+                Err(_) => {
+                    anyhow::bail!("Config file not found. Please run: rxx register <id>");
+                }
+            };
+
+            let src = source.clone();
+            let cfg = config.clone();
+            let resolver = move || {
+                let s = src.clone();
+                let c = cfg.clone();
+                Box::pin(async move { net::resolve_peer(&s, &c).await })
+                    as std::pin::Pin<Box<dyn std::future::Future<Output = Result<Ipv6Addr>> + Send>>
+            };
+
+            println!("Tunnel accept mode: punching hole from {}...", source);
+            let _peer_addr = udp::punch_hole(resolver, true, client_port, server_port).await?;
+
+            let cert_key = if let (Some(cert_path), Some(key_path)) = (&cert, &key) {
+                cert::load_cert_from_file(cert_path, key_path)?
+            } else {
+                cert::generate_self_signed_cert()?
+            };
+
+            let server_config = quic::create_server_config(&cert_key)?;
+            let local_ipv6 = net::get_local_ipv6()?;
+            let bind_addr = format!("[{}]:{}", local_ipv6, server_port).parse()?;
+            let endpoint = quic::start_server(server_config, bind_addr).await?;
+
+            println!("Waiting for tunnel connection, forwarding to {}...", target);
+            quic::tunnel_accept(endpoint, target).await?;
         }
         Commands::Ip => {
             let addrs = net::get_all_ipv6()?;

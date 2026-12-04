@@ -12,7 +12,12 @@ const PROBE_ACK: &[u8] = b"RXX_PROBE_ACK";
 const TIMEOUT_SECS: u64 = 10;
 const MAX_RETRIES: u32 = 3;
 
-pub async fn punch_hole<F>(mut resolver: F, is_server: bool) -> Result<SocketAddr>
+pub async fn punch_hole<F>(
+    mut resolver: F,
+    is_server: bool,
+    client_port: u16,
+    server_port: u16,
+) -> Result<SocketAddr>
 where
     F: FnMut() -> Pin<Box<dyn Future<Output = Result<Ipv6Addr>> + Send>>,
 {
@@ -25,7 +30,7 @@ where
 
         match timeout(
             Duration::from_secs(TIMEOUT_SECS),
-            try_punch_hole(peer_addr, is_server),
+            try_punch_hole(peer_addr, is_server, client_port, server_port),
         )
         .await
         {
@@ -55,10 +60,14 @@ where
     )
 }
 
-async fn try_punch_hole(peer_addr: Ipv6Addr, is_server: bool) -> Result<SocketAddr> {
-    // Server binds to 3458, client binds to 3457
-    let local_port = if is_server { SERVER_PORT } else { CLIENT_PORT };
-    let peer_port = if is_server { CLIENT_PORT } else { SERVER_PORT };
+async fn try_punch_hole(
+    peer_addr: Ipv6Addr,
+    is_server: bool,
+    client_port: u16,
+    server_port: u16,
+) -> Result<SocketAddr> {
+    let local_port = if is_server { server_port } else { client_port };
+    let peer_port = if is_server { client_port } else { server_port };
 
     // Get the stable local IPv6 address
     let local_ipv6 = crate::net::get_local_ipv6()?;

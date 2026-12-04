@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 
 use crate::cert::CertKeyPair;
 
@@ -526,6 +527,129 @@ pub async fn receive_file(
             file_size,
             total_received
         );
+    }
+
+    Ok(())
+}
+
+/// Tunnel initiator: listens on `local_port` (TCP) and forwards each connection
+/// over a new QUIC bidirectional stream to the already-established `connection`.
+pub async fn tunnel_forward(connection: Arc<Connection>, local_port: u16) -> Result<()> {
+    let listener = TcpListener::bind(format!("127.0.0.1:{}", local_port))
+        .await
+        .context(format!("Failed to bind TCP listener on port {}", local_port))?;
+
+    println!(
+        "Tunnel listening on 127.0.0.1:{} — connect SSH with: ssh -p {} user@localhost",
+        local_port, local_port
+    );
+
+    loop {
+        let (tcp, peer) = listener
+            .accept()
+            .await
+            .context("Failed to accept TCP connection")?;
+        crate::debug!("DEBUG [TUNNEL]: Accepted TCP connection from {}", peer);
+
+        let conn = Arc::clone(&connection);
+        tokio::spawn(async move {
+            if let Err(e) = forward_tcp_over_quic(tcp, conn).await {
+                eprintln!("Tunnel session error: {}", e);
+            }
+        });
+    }
+}
+
+async fn forward_tcp_over_quic(mut tcp: TcpStream, connection: Arc<Connection>) -> Result<()> {
+    let (mut quic_send, mut quic_recv) = connection
+        .open_bi()
+        .await
+        .context("Failed to open QUIC stream for tunnel")?;
+
+    let (mut tcp_recv, mut tcp_send) = tcp.split();
+
+    let t1 = tokio::io::copy(&mut tcp_recv, &mut quic_send);
+    let t2 = tokio::io::copy(&mut quic_recv, &mut tcp_send);
+
+    tokio::select! {
+        r = t1 => { r.context("TCP→QUIC copy failed")?; }
+        r = t2 => { r.context("QUIC→TCP copy failed")?; }
+    }
+
+    let _ = quic_send.finish();
+    Ok(())
+}
+
+/// Tunnel acceptor: accepts QUIC streams and forwards each to `target` (e.g. "127.0.0.1:22").
+pub async fn tunnel_accept(endpoint: Endpoint, target: String) -> Result<()> {
+    println!(
+        "Tunnel acceptor ready — forwarding incoming streams to {}",
+        target
+    );
+
+    loop {
+        let incoming = match endpoint.accept().await {
+            Some(inc) => inc,
+            None => {
+                eprintln!("QUIC endpoint closed");
+                break;
+            }
+        };
+
+        let tgt = target.clone();
+        tokio::spawn(async move {
+            match incoming.await {
+                Ok(conn) => {
+                    crate::debug!(
+                        "DEBUG [TUNNEL]: Accepted QUIC connection from {}",
+                        conn.remote_address()
+                    );
+                    loop {
+                        match conn.accept_bi().await {
+                            Ok((quic_send, quic_recv)) => {
+                                let t = tgt.clone();
+                                tokio::spawn(async move {
+                                    if let Err(e) =
+                                        accept_quic_stream(quic_send, quic_recv, &t).await
+                                    {
+                                        eprintln!("Tunnel stream error: {}", e);
+                                    }
+                                });
+                            }
+                            Err(e) => {
+                                crate::debug!("DEBUG [TUNNEL]: Connection closed: {}", e);
+                                break;
+                            }
+                        }
+                    }
+                }
+                Err(e) => eprintln!("Failed to accept QUIC connection: {}", e),
+            }
+        });
+    }
+
+    Ok(())
+}
+
+async fn accept_quic_stream(
+    mut quic_send: quinn::SendStream,
+    mut quic_recv: quinn::RecvStream,
+    target: &str,
+) -> Result<()> {
+    let mut tcp = TcpStream::connect(target)
+        .await
+        .context(format!("Failed to connect to tunnel target {}", target))?;
+
+    crate::debug!("DEBUG [TUNNEL]: Connected to target {}", target);
+
+    let (mut tcp_recv, mut tcp_send) = tcp.split();
+
+    let t1 = tokio::io::copy(&mut quic_recv, &mut tcp_send);
+    let t2 = tokio::io::copy(&mut tcp_recv, &mut quic_send);
+
+    tokio::select! {
+        r = t1 => { r.context("QUIC→TCP copy failed")?; }
+        r = t2 => { r.context("TCP→QUIC copy failed")?; }
     }
 
     Ok(())

@@ -293,18 +293,18 @@ rxx receive ::1 --cert cert.pem --key key.pem
        │                                    │
        │  2. QUIC Connection Established    │
        │                                    │
-   ┌───┴──────────────┐                    │
-   │                  │                    │
-   │ TCP Connection   │                    │
-   │ from SSH client  │                    │
-   │                  │                    │
-   v                  │                    │
- :2222        Open QUIC stream             │
-   │          ───────────────────────────>│
-   │                              Connect to 127.0.0.1:22
-   │          QUIC ←→ TCP                 │
-   │  <─────────────────────────────────> │
-   │                                       │
+    ┌───┴──────────────┐                    │
+    │                  │                    │
+    │ TCP Connection   │                    │
+    │ from SSH client  │                    │
+    │                  │                    │
+    v                  │                    │
+  :2222        Open QUIC stream             │
+    │           ───────────────────────────>│
+    │                              Connect to 127.0.0.1:22
+    │          QUIC ←→ TCP                  │
+    │  <─────────────────────────────────>  │
+    │                                       │
 ```
 
 ## Development

@@ -181,19 +181,14 @@ async fn main() -> Result<()> {
                 file, destination, cert, key
             );
 
-            let config = match config::Config::load() {
-                Ok(cfg) => cfg,
-                Err(_) => {
-                    anyhow::bail!("Config file not found. Please run: rxx register <id>");
-                }
-            };
+            let config = config::Config::load().ok();
 
             let dest = destination.clone();
             let cfg = config.clone();
             let resolver = move || {
                 let d = dest.clone();
                 let c = cfg.clone();
-                Box::pin(async move { net::resolve_peer(&d, &c).await })
+                Box::pin(async move { net::resolve_peer(&d, c.as_ref()).await })
                     as std::pin::Pin<Box<dyn std::future::Future<Output = Result<Ipv6Addr>> + Send>>
             };
 
@@ -213,8 +208,12 @@ async fn main() -> Result<()> {
                 connection.remote_address()
             );
 
-            // Send file
-            quic::send_file(&connection, &file, &config.user_id).await?;
+            // Send file — use user_id from config or default to "unknown"
+            let user_id = config
+                .as_ref()
+                .map(|c| c.user_id.as_str())
+                .unwrap_or("unknown");
+            quic::send_file(&connection, &file, user_id).await?;
 
             // Close connection gracefully and wait for acknowledgment
             debug!("DEBUG [MAIN]: Closing connection gracefully...");
@@ -238,12 +237,7 @@ async fn main() -> Result<()> {
                 source, output, user_folder, cert, key
             );
 
-            let config = match config::Config::load() {
-                Ok(cfg) => cfg,
-                Err(_) => {
-                    anyhow::bail!("Config file not found. Please run: rxx register <id>");
-                }
-            };
+            let config = config::Config::load().ok();
 
             let output_base = output.unwrap_or_else(|| PathBuf::from("."));
 
@@ -255,7 +249,7 @@ async fn main() -> Result<()> {
                 let resolver = move || {
                     let s = src.clone();
                     let c = cfg.clone();
-                    Box::pin(async move { net::resolve_peer(&s, &c).await })
+                    Box::pin(async move { net::resolve_peer(&s, c.as_ref()).await })
                         as std::pin::Pin<
                             Box<dyn std::future::Future<Output = Result<Ipv6Addr>> + Send>,
                         >
@@ -338,7 +332,7 @@ async fn main() -> Result<()> {
                 );
 
                 // Receive file
-                match quic::receive_file(&connection, &output_base, user_folder, &config).await {
+                match quic::receive_file(&connection, &output_base, user_folder, config.as_ref()).await {
                     Ok(_) => println!("File transfer completed successfully"),
                     Err(e) => eprintln!("Error during file transfer: {}", e),
                 }
@@ -409,19 +403,14 @@ async fn main() -> Result<()> {
             client_port,
             server_port,
         } => {
-            let config = match config::Config::load() {
-                Ok(cfg) => cfg,
-                Err(_) => {
-                    anyhow::bail!("Config file not found. Please run: rxx register <id>");
-                }
-            };
+            let config = config::Config::load().ok();
 
             let dest = destination.clone();
             let cfg = config.clone();
             let resolver = move || {
                 let d = dest.clone();
                 let c = cfg.clone();
-                Box::pin(async move { net::resolve_peer(&d, &c).await })
+                Box::pin(async move { net::resolve_peer(&d, c.as_ref()).await })
                     as std::pin::Pin<Box<dyn std::future::Future<Output = Result<Ipv6Addr>> + Send>>
             };
 
@@ -445,19 +434,14 @@ async fn main() -> Result<()> {
             client_port,
             server_port,
         } => {
-            let config = match config::Config::load() {
-                Ok(cfg) => cfg,
-                Err(_) => {
-                    anyhow::bail!("Config file not found. Please run: rxx register <id>");
-                }
-            };
+            let config = config::Config::load().ok();
 
             let src = source.clone();
             let cfg = config.clone();
             let resolver = move || {
                 let s = src.clone();
                 let c = cfg.clone();
-                Box::pin(async move { net::resolve_peer(&s, &c).await })
+                Box::pin(async move { net::resolve_peer(&s, c.as_ref()).await })
                     as std::pin::Pin<Box<dyn std::future::Future<Output = Result<Ipv6Addr>> + Send>>
             };
 

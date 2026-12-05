@@ -139,10 +139,11 @@ pub fn get_local_ipv6() -> Result<Ipv6Addr> {
     Ok(addrs[0].addr)
 }
 
-pub async fn resolve_peer(peer: &str, config: &crate::config::Config) -> Result<Ipv6Addr> {
+pub async fn resolve_peer(peer: &str, config: Option<&crate::config::Config>) -> Result<Ipv6Addr> {
     let peer_addr = match crate::peer::parse_peer(peer) {
         crate::peer::PeerAddress::Ipv6(addr) => addr,
         crate::peer::PeerAddress::Id(peer_id) => {
+            let config = config.ok_or_else(|| anyhow::anyhow!("User ID lookup requires config file. Please run: rxx register <id>"))?;
             let local_ipv6 = get_local_ipv6()?;
             let nonce = config.nonce.as_ref().ok_or_else(|| {
                 anyhow::anyhow!("No nonce found. Please re-register with: rxx register <id>")

@@ -55,10 +55,13 @@ impl Config {
                 tokio::spawn(async move {
                     crate::debug!("DEBUG [HOOK]: Executing file-received hook: {}", cmd);
 
-                    let full_cmd = format!("{} {} {} {}", cmd, 
+                    let full_cmd = format!(
+                        "{} {} {} {}",
+                        cmd,
                         shell_escape::escape(sender.into()),
                         shell_escape::escape(fname.into()),
-                        file_size);
+                        file_size
+                    );
 
                     let result = tokio::time::timeout(
                         Duration::from_secs(10),

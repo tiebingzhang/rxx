@@ -154,6 +154,47 @@ pub async fn connect_client(
     Ok(connection)
 }
 
+/// Connect to a server at a known public SocketAddr without hole punching.
+/// Binds to an ephemeral port on 0.0.0.0 (IPv4) so the OS picks the source.
+pub async fn connect_direct(
+    config: ClientConfig,
+    server_addr: SocketAddr,
+) -> Result<quinn::Connection> {
+    let bind_addr: SocketAddr = if server_addr.is_ipv6() {
+        "[::]:0".parse().unwrap()
+    } else {
+        "0.0.0.0:0".parse().unwrap()
+    };
+
+    println!("Starting direct QUIC connection to {}...", server_addr);
+
+    let mut endpoint =
+        Endpoint::client(bind_addr).context("Failed to create QUIC client endpoint")?;
+
+    endpoint.set_default_client_config(config);
+
+    let connection = endpoint
+        .connect(server_addr, "localhost")
+        .context("Failed to initiate direct connection")?
+        .await
+        .context("Failed to establish direct connection")?;
+
+    println!("QUIC connection established to {}", server_addr);
+    Ok(connection)
+}
+
+/// Start a QUIC server that listens on 0.0.0.0:port (IPv4) waiting for direct connections.
+pub async fn start_server_direct(config: ServerConfig, port: u16) -> Result<Endpoint> {
+    let bind_addr: SocketAddr = format!("0.0.0.0:{}", port).parse().unwrap();
+    println!("Starting direct QUIC server on {}...", bind_addr);
+
+    let endpoint =
+        Endpoint::server(config, bind_addr).context("Failed to create QUIC server endpoint")?;
+
+    println!("Direct QUIC server listening on {}", endpoint.local_addr()?);
+    Ok(endpoint)
+}
+
 pub async fn send_file(connection: &Connection, file_path: &Path, user_id: &str) -> Result<()> {
     println!("Opening file {:?} for sending...", file_path);
 
@@ -539,7 +580,10 @@ pub async fn receive_file(
 pub async fn tunnel_forward(connection: Arc<Connection>, local_port: u16) -> Result<()> {
     let listener = TcpListener::bind(format!("127.0.0.1:{}", local_port))
         .await
-        .context(format!("Failed to bind TCP listener on port {}", local_port))?;
+        .context(format!(
+            "Failed to bind TCP listener on port {}",
+            local_port
+        ))?;
 
     println!(
         "Tunnel listening on 127.0.0.1:{} — connect SSH with: ssh -p {} user@localhost",

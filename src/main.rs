@@ -157,6 +157,35 @@ enum Commands {
         #[arg(long, default_value_t = udp::CLIENT_PORT)]
         client_port: u16,
     },
+    /// Open a local TCP port and tunnel it to a server with a known public IPv4:port over QUIC
+    /// (no hole punching — server must have a public IP and UDP port)
+    Tunnel4 {
+        /// Server address as host:port or IPv4:port (e.g. 1.2.3.4:3458)
+        server: String,
+
+        /// Local TCP port to listen on (connect SSH to this port)
+        #[arg(long, default_value = "2222")]
+        local_port: u16,
+    },
+    /// Accept direct IPv4 QUIC tunnel connections and forward to a local TCP target
+    /// (no hole punching — this side must have a public IP and UDP port)
+    Tunnel4Accept {
+        /// UDP port to listen on for incoming QUIC connections
+        #[arg(long, default_value = "3458")]
+        port: u16,
+
+        /// Local TCP address to forward streams to
+        #[arg(long, default_value = "127.0.0.1:22")]
+        target: String,
+
+        /// Path to custom certificate file
+        #[arg(long)]
+        cert: Option<std::path::PathBuf>,
+
+        /// Path to custom private key file
+        #[arg(long)]
+        key: Option<std::path::PathBuf>,
+    },
     /// Show available IPv6 addresses
     Ip,
 }
@@ -256,13 +285,14 @@ async fn main() -> Result<()> {
                 };
 
                 // Perform UDP hole punching
-                let peer_addr = match udp::punch_hole(resolver, true, client_port, server_port).await {
-                    Ok(addr) => addr,
-                    Err(e) => {
-                        eprintln!("Error during UDP hole punching: {}", e);
-                        continue;
-                    }
-                };
+                let peer_addr =
+                    match udp::punch_hole(resolver, true, client_port, server_port).await {
+                        Ok(addr) => addr,
+                        Err(e) => {
+                            eprintln!("Error during UDP hole punching: {}", e);
+                            continue;
+                        }
+                    };
 
                 // Generate or load certificate
                 let cert_key = if let (Some(cert_path), Some(key_path)) = (&cert, &key) {
@@ -332,7 +362,9 @@ async fn main() -> Result<()> {
                 );
 
                 // Receive file
-                match quic::receive_file(&connection, &output_base, user_folder, config.as_ref()).await {
+                match quic::receive_file(&connection, &output_base, user_folder, config.as_ref())
+                    .await
+                {
                     Ok(_) => println!("File transfer completed successfully"),
                     Err(e) => eprintln!("Error during file transfer: {}", e),
                 }
@@ -422,7 +454,10 @@ async fn main() -> Result<()> {
             let bind_addr = format!("[{}]:{}", local_ipv6, client_port).parse()?;
             let connection = quic::connect_client(client_config, bind_addr, peer_addr).await?;
 
-            println!("QUIC connection established to {}", connection.remote_address());
+            println!(
+                "QUIC connection established to {}",
+                connection.remote_address()
+            );
 
             quic::tunnel_forward(Arc::new(connection), local_port).await?;
         }
@@ -460,6 +495,52 @@ async fn main() -> Result<()> {
             let endpoint = quic::start_server(server_config, bind_addr).await?;
 
             println!("Waiting for tunnel connection, forwarding to {}...", target);
+            quic::tunnel_accept(endpoint, target).await?;
+        }
+        Commands::Tunnel4 { server, local_port } => {
+            // Parse server address — must be host:port or IPv4:port
+            let server_addr: std::net::SocketAddr = server.parse().map_err(|_| {
+                anyhow::anyhow!(
+                    "Invalid server address '{}'. Expected format: <ip>:<port> (e.g. 1.2.3.4:3458)",
+                    server
+                )
+            })?;
+
+            println!(
+                "Tunnel4 mode: connecting directly to {} (no hole punching)...",
+                server_addr
+            );
+
+            let client_config = quic::create_client_config()?;
+            let connection = quic::connect_direct(client_config, server_addr).await?;
+
+            println!(
+                "QUIC connection established to {}",
+                connection.remote_address()
+            );
+
+            quic::tunnel_forward(Arc::new(connection), local_port).await?;
+        }
+        Commands::Tunnel4Accept {
+            port,
+            target,
+            cert,
+            key,
+        } => {
+            let cert_key = if let (Some(cert_path), Some(key_path)) = (&cert, &key) {
+                cert::load_cert_from_file(cert_path, key_path)?
+            } else {
+                cert::generate_self_signed_cert()?
+            };
+
+            let server_config = quic::create_server_config(&cert_key)?;
+            let endpoint = quic::start_server_direct(server_config, port).await?;
+
+            println!(
+                "Tunnel4Accept listening on 0.0.0.0:{}, forwarding to {}...",
+                port, target
+            );
+
             quic::tunnel_accept(endpoint, target).await?;
         }
         Commands::Ip => {
